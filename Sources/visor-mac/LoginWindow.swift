@@ -5,15 +5,12 @@ import WebKit
 /// Meta's own login page in a window this client owns, as Visor does it in a WebView. The person types their
 /// credentials into Meta's page; the window catches the redirect to the app's URI and cancels it, so the page
 /// that would spend the code is never loaded, and the code is exchanged at once.
-final class LoginWindow: NSObject, WKNavigationDelegate, NSWindowDelegate {
+final class LoginWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private let request: MetaLogin.AuthorizeRequest
     private let onRedirect: (String) -> Void
     private var window: NSWindow!
     private var webView: WKWebView!
     private var caught = false
-
-    /// Chrome on Android, the way Visor presents its WebView to Meta.
-    static let userAgent = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     init(request: MetaLogin.AuthorizeRequest, onRedirect: @escaping (String) -> Void) {
         self.request = request
@@ -23,9 +20,11 @@ final class LoginWindow: NSObject, WKNavigationDelegate, NSWindowDelegate {
     func show() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        // A desktop Safari: as an Android phone, the Facebook login tries to open the Facebook app.
+        config.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 460, height: 820), configuration: config)
-        webView.customUserAgent = LoginWindow.userAgent
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 820), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Connexion Meta (visor-mac)"
         window.contentView = webView
@@ -54,7 +53,22 @@ final class LoginWindow: NSObject, WKNavigationDelegate, NSWindowDelegate {
             take(url)
             return
         }
+        // Hosts only, never the query: it can carry login codes.
+        let url = navigationAction.request.url
+        let scheme = url?.scheme?.lowercased() ?? ""
+        guard ["https", "http", "about", "blob", "data"].contains(scheme) else {
+            say("login page: ignored a link to an app (\(scheme))")
+            decisionHandler(.cancel)
+            return
+        }
+        if navigationAction.targetFrame?.isMainFrame ?? true, let host = url?.host { say("login page: \(host)") }
         decisionHandler(.allow)
+    }
+
+    /// Pages that open a new window stay in this one.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        webView.load(navigationAction.request)
+        return nil
     }
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {

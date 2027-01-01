@@ -228,13 +228,21 @@ public struct HttpReply {
 }
 
 public enum Http {
+    /// Requires TLS 1.3. Meta's edge was seen to answer `/pair` with an empty HTTP 403, before the Graph app reads the
+    /// request; meta-g-link-direct traced that to clients that also offer TLS 1.2, Visor to the default user agent.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.tlsMinimumSupportedProtocolVersion = .TLSv13
+        return URLSession(configuration: config)
+    }()
+
     public static func post(_ url: String, headers: [String: String], body: Data) async throws -> HttpReply {
         var request = URLRequest(url: URL(string: url)!)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.httpBody = body
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         return HttpReply(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
     }
 }
@@ -335,8 +343,8 @@ public final class PairingBackend {
     private func post(_ method: String, fields: [(String, String)], receiptKey: String) async throws -> Receipt {
         let reply = try await Http.post(
             "\(PairingBackend.graphBase)/\(method)",
-            headers: ["Content-Type": "application/x-www-form-urlencoded", "Content-Encoding": "gzip"],
-            body: Data(Gzip.compress(Array(PyUrl.encode(fields).utf8)))
+            headers: ["Content-Type": "application/x-www-form-urlencoded", "User-Agent": MetaLogin.userAgent],
+            body: Data(PyUrl.encode(fields).utf8)
         )
         let text = String(decoding: reply.body, as: UTF8.self)
         if reply.status >= 400 { throw ProvisioningError("\(method): HTTP \(reply.status) \(text.prefix(300))") }
@@ -352,14 +360,14 @@ public final class PairingBackend {
         return Receipt(signature: sigBytes.bytes, bodyJson: Array(body.utf8))
     }
 
-    public func pairRequest(certDer: [UInt8], serial: String, deviceNonce: [UInt8], appPubkey: [UInt8]) async throws -> Receipt {
+    public func pairRequest(certDer: [UInt8], serial: String, deviceNonce: [UInt8], appPubkey: [UInt8], secondaryCert: [UInt8] = []) async throws -> Receipt {
         var fields = common()
         fields.append(("device_cert", Data(certDer).base64EncodedString()))
         fields.append(("serial_number", serial))
         let additional = JSONValue.object([
             ("device_nonce", .string(Data(deviceNonce).base64EncodedString())),
             ("app_pubkey", .string(Data(appPubkey).base64EncodedString())),
-            ("secondary_cert", .string("")),
+            ("secondary_cert", .string(Data(secondaryCert).base64EncodedString())),
         ])
         fields.append(("additional_data", additional.pyDumps()))
         return try await post("pair_request", fields: fields, receiptKey: "pending_ownership_receipt")

@@ -4,10 +4,12 @@ import Foundation
 public struct DeviceIdentity {
     public let certDer: [UInt8]
     public let serial: String
+    /// Field 5, sent by some newer glasses; empty otherwise.
+    public let secondaryCert: [UInt8]
 
     public static func decode(_ data: [UInt8]) -> DeviceIdentity {
         let f = Wire.parseLenient(data)
-        return DeviceIdentity(certDer: f.bytes(1), serial: f.string(2))
+        return DeviceIdentity(certDer: f.bytes(1), serial: f.string(2), secondaryCert: f.bytes(5))
     }
 }
 
@@ -52,8 +54,8 @@ public final class IdentityFlow {
         first = false
     }
 
-    private func await(_ type: IdentityMsgType) async throws -> [UInt8] {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func await(_ type: IdentityMsgType, timeout longer: TimeInterval? = nil) async throws -> [UInt8] {
+        let deadline = Date().addingTimeInterval(longer ?? timeout)
         let mirror = DataX.mirror(channel)
         while deadline.timeIntervalSinceNow > 0 {
             guard let message = try await withDeadline(deadline.timeIntervalSinceNow, { try await self.connection.receive() }) else { break }
@@ -88,10 +90,10 @@ public final class IdentityFlow {
         onStep("skip challenge")
         let nonce = try await skipChallenge()
         onStep("pair_request to Meta")
-        let pending = try await backend.pairRequest(certDer: identity.certDer, serial: identity.serial, deviceNonce: nonce, appPubkey: appPubkey)
-        onStep("start change owner")
+        let pending = try await backend.pairRequest(certDer: identity.certDer, serial: identity.serial, deviceNonce: nonce, appPubkey: appPubkey, secondaryCert: identity.secondaryCert)
+        onStep("start change owner (press the capture button once if the glasses wait)")
         try await send(.startChangeOwnerReq, pending.encode())
-        let devicePending = Receipt.decode(try await `await`(.startChangeOwnerResp))
+        let devicePending = Receipt.decode(try await `await`(.startChangeOwnerResp, timeout: 90))
         onStep("pair to Meta")
         let final = try await backend.pair(devicePending: devicePending)
         onStep("finish change owner")
